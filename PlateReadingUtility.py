@@ -16,7 +16,7 @@ from datetime import datetime
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, simpledialog
-
+  
 try:
     from PIL import Image, ImageTk
 except ImportError:
@@ -223,6 +223,11 @@ MODE_LABELS = {
     MODE_MISSED: "تست میسد",
     MODE_IMAGE_ANALYSIS: "تحلیل عکس",
 }
+
+MISSED_VIDEO_FILETYPES = [
+    ("Video files", "*.mp4 *.mkv *.avi *.mov *.ts *.m4v *.wmv *.mpg *.mpeg *.flv"),
+    ("All files", "*.*"),
+]
 
 PLATE_CONTROLS_HEIGHT_FRAC = 0.36
 
@@ -613,6 +618,12 @@ class OcrReviewApp:
         self.missed_count_spin = None
         self.missed_time_label = None
         self.missed_image_label = None
+        self.missed_video_btn = None
+        self.missed_progress_frame = None
+        self.missed_progress_label = None
+        self.missed_progress_bar = None
+        self._missed_merge_running = False
+        self._last_missed_video_dir = None
 
         self._last_plate_frame_size = None
         self._last_type_frame_size = None
@@ -823,6 +834,12 @@ class OcrReviewApp:
         style.map("Accent.TButton",
                   background=[("active", COLOR_ACCENT_DARK), ("pressed", COLOR_ACCENT_DARK)],
                   foreground=[("disabled", "#cccccc")])
+        style.configure(
+            "Missed.Horizontal.TProgressbar",
+            troughcolor="#E3E7EF", background=COLOR_ACCENT,
+            lightcolor=COLOR_ACCENT, darkcolor=COLOR_ACCENT,
+            bordercolor=COLOR_BORDER, thickness=self._sp(16),
+        )
 
         top_bar = tk.Frame(self.root, background=COLOR_ACCENT)
         top_bar.pack(side=tk.TOP, fill=tk.X)
@@ -1308,6 +1325,29 @@ class OcrReviewApp:
         self.missed_count_spin.bind("<KeyRelease>",
                                     lambda e: self._on_missed_count_change())
 
+        self.missed_video_btn = ttk.Button(
+            controls_row, text="باز کردن ویدیو...",
+            command=self._handle_missed_video,
+            style="Accent.TButton",
+        )
+        self.missed_video_btn.pack(side=tk.RIGHT, padx=(self._sp(12), self._sp(4)))
+
+        self.missed_progress_frame = tk.Frame(
+            self.missed_controls_frame, background=COLOR_BG)
+        self.missed_progress_label = tk.Label(
+            self.missed_progress_frame, text="",
+            font=("Estedad", self._sf(10)),
+            background=COLOR_BG, foreground=COLOR_ACCENT_DARK,
+            anchor="e",
+        )
+        self.missed_progress_label.pack(side=tk.TOP, fill=tk.X)
+        self.missed_progress_bar = ttk.Progressbar(
+            self.missed_progress_frame,
+            style="Missed.Horizontal.TProgressbar",
+            mode="determinate", maximum=100, value=0,
+        )
+        self.missed_progress_bar.pack(side=tk.TOP, fill=tk.X)
+
         self.missed_time_label = tk.Label(
             self.missed_controls_frame, text="",
             font=("Estedad", self._sf(20)),
@@ -1557,6 +1597,12 @@ class OcrReviewApp:
         self._update_span_label()
         if self.records:
             self._show_current()
+        if mode == MODE_MISSED:
+            self.root.after(
+                200,
+                lambda: (self._handle_missed_video()
+                         if self.mode_var.get() == MODE_MISSED else None),
+            )
 
     # ---------------------------------------------------------- API filter
     def _open_api_filter_dialog(self):
@@ -2447,6 +2493,271 @@ class OcrReviewApp:
             f"فایل تست میسد انتخاب شد:\n{p}"
         )
 
+    # ---------------------------------------------------------- Missed videos
+    def _video_initial_dir(self):
+        for candidate in (
+            self._last_missed_video_dir,
+            getattr(self, "base_dir", None),
+            getattr(self, "project_dir", None),
+        ):
+            if candidate and os.path.isdir(candidate):
+                return candidate
+        return None
+
+    def _ask_video_path(self, title, initial_dir=None):
+        kwargs = {
+            "title": title,
+            "filetypes": MISSED_VIDEO_FILETYPES,
+            "parent": self.root,
+        }
+        initial = initial_dir or self._video_initial_dir()
+        if initial and os.path.isdir(initial):
+            kwargs["initialdir"] = initial
+        path = filedialog.askopenfilename(**kwargs)
+        return os.path.normpath(path) if path else ""
+
+    def _ask_missed_has_slave(self):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("اسلیو دوربین")
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+        dlg.configure(background=COLOR_BG)
+
+        body = tk.Frame(dlg, background=COLOR_BG,
+                        padx=self._sp(18), pady=self._sp(14))
+        body.pack(fill=tk.BOTH, expand=True)
+        tk.Label(
+            body, text="دوربین دارای اسلیو است؟",
+            font=("Estedad", self._sf(11)),
+            background=COLOR_BG, foreground=COLOR_TEXT,
+        ).pack(pady=(0, self._sp(10)))
+
+        var = tk.StringVar(value="بله")
+        row = tk.Frame(body, background=COLOR_BG)
+        row.pack(pady=(0, self._sp(10)))
+        for opt in ("بله", "خیر"):
+            ttk.Radiobutton(
+                row, text=opt, value=opt, variable=var,
+            ).pack(side=tk.RIGHT, padx=self._sp(10))
+
+        result = {"value": None}
+
+        def on_ok(_event=None):
+            result["value"] = (var.get() == "بله")
+            dlg.destroy()
+
+        def on_cancel(_event=None):
+            dlg.destroy()
+
+        btns = tk.Frame(body, background=COLOR_BG)
+        btns.pack(fill=tk.X)
+        ttk.Button(
+            btns, text="تأیید", command=on_ok, style="Accent.TButton",
+        ).pack(side=tk.RIGHT, padx=self._sp(4))
+        ttk.Button(btns, text="انصراف", command=on_cancel).pack(
+            side=tk.RIGHT, padx=self._sp(4))
+        dlg.bind("<Return>", on_ok)
+        dlg.bind("<Escape>", on_cancel)
+
+        self.root.wait_window(dlg)
+        return result["value"]
+
+    def _handle_missed_video(self):
+        if self._missed_merge_running:
+            messagebox.showinfo(
+                "ادغام ویدیو",
+                "عملیات ادغام ویدیو در حال انجام است. لطفاً صبر کنید.",
+            )
+            return
+
+        has_slave = self._ask_missed_has_slave()
+        if has_slave is None:
+            return
+
+        if not has_slave:
+            path = self._ask_video_path("انتخاب ویدیو")
+            if not path:
+                return
+            self._last_missed_video_dir = os.path.dirname(path)
+            self._open_file(path)
+            return
+
+        path_a = self._ask_video_path("انتخاب ویدیوی اسلیو")
+        if not path_a:
+            return
+        path_b = self._ask_video_path(
+            "انتخاب ویدیوی مستر",
+            initial_dir=os.path.dirname(path_a) or self._video_initial_dir(),
+        )
+        if not path_b:
+            return
+        self._last_missed_video_dir = (
+            os.path.dirname(path_b) or os.path.dirname(path_a)
+        )
+        if os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(
+                os.path.abspath(path_b)):
+            messagebox.showerror(
+                "خطا", "دو ویدیوی انتخاب‌شده نباید یکسان باشند.",
+            )
+            return
+        self._start_missed_merge(path_a, path_b)
+
+    @staticmethod
+    def _find_merge_backend_dir():
+        bases = []
+        if getattr(sys, "_MEIPASS", None):
+            bases.append(sys._MEIPASS)
+        bases.append(os.path.dirname(os.path.abspath(__file__)))
+        if getattr(sys, "frozen", False):
+            bases.append(os.path.dirname(os.path.abspath(sys.executable)))
+        for base in bases:
+            candidate = os.path.join(base, "Merge_missed_videos")
+            if os.path.isdir(candidate):
+                return candidate
+        return None
+
+    def _load_merge_backend(self):
+        backend_dir = self._find_merge_backend_dir()
+        if backend_dir and backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        try:
+            import sync_and_merge as merge_backend
+        except ImportError as e:
+            msg = str(e)
+            if "cv2" in msg or "numpy" in msg or "opencv" in msg.lower():
+                raise RuntimeError(
+                    "کتابخانه‌های OpenCV و NumPy برای ادغام ویدیو لازم هستند.\n"
+                    "نصب: pip install opencv-python numpy"
+                ) from e
+            raise RuntimeError(
+                f"ابزار ادغام ویدیو بارگذاری نشد:\n{msg}"
+            ) from e
+        return merge_backend
+
+    def _set_missed_merge_busy(self, busy):
+        self._missed_merge_running = bool(busy)
+        try:
+            if self.missed_video_btn is not None:
+                self.missed_video_btn.config(
+                    state=(tk.DISABLED if busy else tk.NORMAL))
+            self.root.config(cursor=("watch" if busy else ""))
+        except tk.TclError:
+            pass
+
+    def _show_missed_progress(self):
+        if self.missed_progress_frame is None:
+            return
+        try:
+            self.missed_progress_label.config(
+                text="در حال ادغام ویدیوها... 0%")
+            self.missed_progress_bar.config(value=0, maximum=100)
+            self.missed_progress_frame.pack(
+                side=tk.BOTTOM, fill=tk.X,
+                padx=self._sp(30), pady=(0, self._sp(4)),
+                before=self.missed_time_label,
+            )
+        except tk.TclError:
+            pass
+
+    def _update_missed_progress(self, percent):
+        try:
+            pct = max(0.0, min(100.0, float(percent)))
+            self.missed_progress_bar.config(value=pct)
+            self.missed_progress_label.config(
+                text=f"در حال ادغام ویدیوها... {int(round(pct))}%")
+        except (tk.TclError, TypeError, ValueError):
+            pass
+
+    def _hide_missed_progress(self):
+        if self.missed_progress_frame is None:
+            return
+        try:
+            self.missed_progress_frame.pack_forget()
+            self.missed_progress_bar.config(value=0)
+            self.missed_progress_label.config(text="")
+        except tk.TclError:
+            pass
+
+    def _start_missed_merge(self, path_a, path_b):
+        try:
+            merge_backend = self._load_merge_backend()
+        except Exception as e:
+            messagebox.showerror("خطا", str(e))
+            return
+
+        self._set_missed_merge_busy(True)
+        self._show_missed_progress()
+        self.progress_label.config(
+            text=f"در حال ادغام ویدیوها... ({os.path.basename(path_a)})")
+
+        last_progress = {"pct": -1.0}
+
+        def on_progress(fraction):
+            try:
+                pct = max(0.0, min(100.0, float(fraction) * 100.0))
+            except (TypeError, ValueError):
+                return
+            if pct < 100.0 and pct - last_progress["pct"] < 0.5:
+                return
+            last_progress["pct"] = pct
+            try:
+                self.root.after(0, self._update_missed_progress, pct)
+            except tk.TclError:
+                pass
+
+        def worker():
+            try:
+                stats = merge_backend.merge_videos_auto(
+                    path_a, path_b, mode="stitch",
+                    progress_callback=on_progress)
+            except Exception as exc:
+                err_msg = str(exc) or exc.__class__.__name__
+                if "No confident spatial overlap" in err_msg:
+                    err_msg = (
+                        "هیچ هم‌پوشانی مکانی بین دو ویدیو پیدا نشد؛ "
+                        "نسخه استیچ‌شده قابل ساخت نیست.\n" + err_msg
+                    )
+                try:
+                    self.root.after(
+                        0, lambda msg=err_msg: self._on_missed_merge_error(msg))
+                except tk.TclError:
+                    pass
+                return
+            try:
+                self.root.after(
+                    0, lambda s=stats: self._on_missed_merge_done(s))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_missed_merge_done(self, stats):
+        self._hide_missed_progress()
+        self._set_missed_merge_busy(False)
+        out_path = (stats or {}).get("output_path", "")
+        if not out_path or not os.path.isfile(out_path):
+            self._on_missed_merge_error("فایل خروجی ادغام ساخته نشد.")
+            return
+        try:
+            self.progress_label.config(
+                text=f"ادغام ویدیو انجام شد: {os.path.basename(out_path)}")
+        except tk.TclError:
+            pass
+        self._add_activity_log(
+            f"ادغام ویدیو میسد: {os.path.basename(out_path)}")
+        self._open_file(out_path)
+
+    def _on_missed_merge_error(self, message):
+        self._hide_missed_progress()
+        self._set_missed_merge_busy(False)
+        try:
+            self.progress_label.config(text="ادغام ویدیو ناموفق بود")
+        except tk.TclError:
+            pass
+        messagebox.showerror(
+            "خطا", f"ادغام ویدیوها ناموفق بود:\n{message}")
+
     def _pick_data_sheet(self, wb, preferred_name=None):
         """Return the sheet that holds the pass rows.
 
@@ -2701,18 +3012,33 @@ class OcrReviewApp:
         return None
 
     def _open_file(self, path):
-        if not path or not os.path.isfile(path):
+        if not path:
+            messagebox.showwarning("توجه", "فایل مورد نظر یافت نشد.")
+            return
+        norm_path = os.path.normpath(os.path.abspath(path))
+        if not os.path.isfile(norm_path):
             messagebox.showwarning("توجه", "فایل مورد نظر یافت نشد.")
             return
         try:
             if sys.platform.startswith("win"):
-                os.startfile(path)  # noqa
+                try:
+                    os.startfile(norm_path)  # noqa
+                except OSError:
+                    # Some Windows setups fail ShellExecute for .mp4/.mkv
+                    # (missing or broken file association); show the standard
+                    # "Open with" chooser so the user can pick a player.
+                    subprocess.Popen([
+                        "rundll32.exe", "shell32.dll,OpenAs_RunDLL", norm_path,
+                    ])
             elif sys.platform == "darwin":
-                subprocess.Popen(["open", path])
+                subprocess.Popen(["open", norm_path])
             else:
-                subprocess.Popen(["xdg-open", path])
+                subprocess.Popen(["xdg-open", norm_path])
         except Exception as e:
-            messagebox.showerror("خطا", f"باز کردن فایل ناموفق بود:\n{e}")
+            messagebox.showerror(
+                "خطا",
+                f"باز کردن فایل ناموفق بود:\n{norm_path}\n{e}",
+            )
 
     def _render_image_into(self, label_widget, rel_path, frame_widget):
         frame_widget.update_idletasks()

@@ -1,12 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+
+merge_backend_dir = os.path.join(SPECPATH, 'Merge_missed_videos')
 
 a = Analysis(
     ['PlateReadingUtility.py'],
-    pathex=[],
+    pathex=[merge_backend_dir],
     binaries=[],
     datas=[('fonts', 'fonts')],
-    hiddenimports=[],
+    hiddenimports=['sync_and_merge', 'spatial_merge'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
